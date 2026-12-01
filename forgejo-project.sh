@@ -1,0 +1,309 @@
+#!/usr/bin/env bash
+set -euo pipefail
+umask 077
+
+# Requires Bash 4.3+, Git, OpenSSH and GNU coreutils (Linux).
+CONFIG=${FORGEJO_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/forgejo-project/config.env}
+STATE=${FORGEJO_STATE_DIR:-${XDG_STATE_HOME:-$HOME/.local/state}/forgejo-project}
+usage() { echo 'Usage: forgejo-project.sh [--status | --remove [--dry-run]] ORG PROJECTDIR'; }
+die() { echo "Error: $*" >&2; exit 1; }
+action=setup; dry=false
+while [[ ${1:-} == --* ]]; do
+    case $1 in
+        --status) action=status;;
+        --remove) action=remove;;
+        --dry-run) dry=true;;
+        --help) usage; exit 0;;
+        *) die "Unknown option: $1";;
+    esac
+    shift
+done
+[[ $dry == false || $action == remove ]] || die '--dry-run requires --remove'
+
+# First run: create a private configuration file and stop.
+if [[ $action == setup && ! -e $CONFIG ]]; then
+    mkdir -p -- "$(dirname -- "$CONFIG")"
+    (set -o noclobber; cat > "$CONFIG" <<'EOF'
+# Literal KEY=value settings; no quotes or shell expansion.
+FORGEJO_HOST=
+# Workstation label for new SSH keys; empty uses the local hostname.
+FORGEJO_ENV_NAME=
+FORGEJO_PORT=22
+FORGEJO_SSH_USER=git
+FORGEJO_REMOTE_ORG=
+FORGEJO_BRANCH=main
+REPOWORK_URL=https://github.com/kagop/repowork.git
+REPOWORK_BRANCH=main
+# Optional overrides (absolute paths for directories/files):
+# PROJECTS_DIR=
+# SSH_DIR=
+# SSH_CONFIG=
+# FORGEJO_PROJECT_DIR=
+# FORGEJO_ALIAS=
+# FORGEJO_KEY_FILE=
+# FORGEJO_REMOTE=
+EOF
+    )
+    printf 'Configuration created. Edit it and run again:\n  vim %q\n' "$CONFIG"
+    exit 0
+fi
+
+# Read only recognised settings; exported variables take precedence.
+if [[ -f $CONFIG ]]; then
+    while IFS='=' read -r name value || [[ -n $name ]]; do
+        case $name in
+            FORGEJO_HOST|FORGEJO_ENV_NAME|FORGEJO_PORT|FORGEJO_SSH_USER|FORGEJO_REMOTE_ORG|FORGEJO_BRANCH|REPOWORK_URL|REPOWORK_BRANCH|PROJECTS_DIR|SSH_DIR|SSH_CONFIG|FORGEJO_PROJECT_DIR|FORGEJO_ALIAS|FORGEJO_KEY_FILE|FORGEJO_REMOTE)
+                [[ -v $name ]] || printf -v "$name" '%s' "$value";;
+        esac
+    done < "$CONFIG"
+fi
+
+[[ $# == 2 ]] || { usage; exit 1; }
+ORG=$1; PROJECT_DIR_ARG=$2
+PROJECT=$(basename -- "$PROJECT_DIR_ARG")
+valid_name() { [[ $1 =~ ^[a-zA-Z0-9_][a-zA-Z0-9_.-]*$ ]]; }
+valid_name "$ORG" && valid_name "$PROJECT" || die 'Invalid organisation or project name'
+MANIFEST=$STATE/$ORG/$PROJECT/manifest.tsv
+# TSV records use absolute paths without tabs or newlines.
+safe_field() { [[ $1 != *$'\t'* && $1 != *$'\n'* && $1 != *$'\r'* ]]; }
+track() { printf '%s\t%s\t%s\n' "$1" "$2" "${3:-}" >> "$MANIFEST"; }
+hash_file() { sha256sum < "$1" | cut -d ' ' -f1; }
+track_file() { track FILE "$1" "$(hash_file "$1")"; }
+# Refuse symlink components before touching a tracked resource.
+plain_path() {
+    local p=$1
+    [[ $p == /* && /$p/ != */../* && /$p/ != */./* ]] || return 1
+    while [[ $p != / ]]; do
+        [[ ! -L $p ]] || return 1
+        p=$(dirname -- "$p")
+    done
+}
+make_dir() {
+    local p=$1
+    [[ -d $p ]] && return 0
+    make_dir "$(dirname -- "$p")"
+    mkdir -- "$p"
+    track DIR "$p"
+}
+
+# Each SSH block is stored separately so removal can compare exact content.
+# The block is included from the user's SSH config using an exact Include line.
+remove_line() {
+    local file=$1 line=$2 tmp count
+    count=$(grep -Fxc -- "$line" "$file" || true)
+    [[ $count == 1 ]] || return 1
+    tmp=$(mktemp "${file}.XXXXXX")
+    grep -Fxv -- "$line" "$file" > "$tmp" || [[ $? == 1 ]]
+    chmod --reference="$file" "$tmp"
+    mv -- "$tmp" "$file"
+}
+
+if [[ $action != setup ]]; then
+    [[ -f $MANIFEST ]] || { echo 'No tracked installation.'; exit 0; }
+    if [[ $action == status ]]; then
+        cat -- "$MANIFEST"
+        exit 0
+    fi
+    remaining=$(mktemp)
+    trap 'rm -f -- "$remaining"' EXIT
+    # Reverse order: detach SSH include and remote before deleting their files.
+    while IFS=$'\t' read -r type path value; do
+        keep=true
+        if ! plain_path "$path"; then
+            echo "Preserve unsafe path: $path"
+        else
+            case $type in
+                FILE)
+                    if [[ ! -e $path ]]; then keep=false
+                    elif [[ -f $path && $(hash_file "$path") == "$value" ]]; then
+                        echo "Remove file: $path"
+                        if ! $dry; then rm -- "$path" && keep=false; fi
+                    else echo "Preserve modified file: $path"; fi;;
+                DIR)
+                    if [[ ! -e $path ]]; then keep=false
+                    else
+                        echo "Remove directory if empty: $path"
+                        if ! $dry; then rmdir -- "$path" 2>/dev/null && keep=false || true; fi
+                    fi;;
+                INCLUDE)
+                    if [[ ! -f $path ]] || ! grep -Fxq -- "$value" "$path"; then keep=false
+                    else
+                        block=${value#Include \"}; block=${block%\"}
+                        expected=$(awk -F '\t' -v p="$block" '$1 == "FILE" && $2 == p {print $3}' "$MANIFEST")
+                        if [[ -f $block && ( -z $expected || $(hash_file "$block") != "$expected" ) ]]; then
+                            echo "Preserve include for existing or modified SSH block: $block"
+                            printf '%s\t%s\t%s\n' "$type" "$path" "$value" >> "$remaining"
+                            continue
+                        fi
+                        echo "Remove SSH include: $value"
+                        if ! $dry; then remove_line "$path" "$value" && keep=false || true; fi
+                    fi;;
+                REMOTE)
+                    current=$(git -C "$path" config --local --get remote.origin.url 2>/dev/null || true)
+                    if [[ -z $current ]]; then keep=false
+                    elif [[ $current == "$value" && $(git -C "$path" config --local --get-regexp '^remote\.origin\.' | wc -l) == 2 && $(git -C "$path" config --local --get remote.origin.fetch || true) == '+refs/heads/*:refs/remotes/origin/*' ]] && [[ -z $(git -C "$path" for-each-ref refs/remotes/origin) ]] && ! git -C "$path" config --local --get-regexp '^branch\..*\.remote$' | grep -Eq ' origin$'; then
+                        echo "Remove Git remote: $current"
+                        if ! $dry; then git -C "$path" remote remove origin && keep=false || true; fi
+                    else echo "Preserve changed or used Git remote: $path"; fi;;
+                GIT_CONFIG)
+                    echo "Preserve repository Git setting: $value";;
+                UPSTREAM)
+                    echo "Preserve branch tracking: $value";;
+                GIT) echo "Preserve Git metadata and history: $path";;
+                *) echo "Preserve unknown record: $type $path";;
+            esac
+        fi
+        if $keep; then printf '%s\t%s\t%s\n' "$type" "$path" "$value" >> "$remaining"; fi
+    done < <(tac -- "$MANIFEST")
+    if ! $dry; then tac -- "$remaining" > "$MANIFEST"; fi
+    exit 0
+fi
+
+HOST=${FORGEJO_HOST:-}; PORT=${FORGEJO_PORT:-22}
+ENV_NAME=${FORGEJO_ENV_NAME:-$(hostname)}
+[[ -n $ENV_NAME && $ENV_NAME != *$'\n'* && $ENV_NAME != *$'\r'* && $ENV_NAME != *$'\t'* ]] || die 'Invalid workstation name'
+SSH_USER=${FORGEJO_SSH_USER:-git}; REMOTE_ORG=${FORGEJO_REMOTE_ORG:-$ORG}
+BRANCH=${FORGEJO_BRANCH:-main}; PROJECTS=${PROJECTS_DIR:-$HOME/projects}
+SSH_DIR=${SSH_DIR:-$HOME/.ssh}; SSH_CONFIG=${SSH_CONFIG:-$SSH_DIR/config}
+REPOWORK=${REPOWORK_URL-https://github.com/kagop/repowork.git}
+REPOWORK_BRANCH=${REPOWORK_BRANCH:-main}
+[[ -n $HOST ]] || die "Set FORGEJO_HOST in $CONFIG"
+[[ $HOST =~ ^[a-zA-Z0-9][a-zA-Z0-9.:-]*$ ]] || die 'Invalid hostname'
+[[ $PORT =~ ^[0-9]{1,5}$ ]] && (( 10#$PORT >= 1 && 10#$PORT <= 65535 )) || die 'Invalid port'
+for name in "$SSH_USER" "$REMOTE_ORG"; do valid_name "$name" || die "Invalid name: $name"; done
+ALIAS=${FORGEJO_ALIAS:-forgejo-$ORG-$PROJECT}
+valid_name "$ALIAS" || die 'Invalid SSH alias'
+KEY=${FORGEJO_KEY_FILE:-$SSH_DIR/id_ed25519_${ORG}_${PROJECT}}
+REMOTE=${FORGEJO_REMOTE:-ssh://$ALIAS/$REMOTE_ORG/$PROJECT.git}
+DIR=$PWD
+if [[ $PWD == "$HOME" || $PWD == "$PROJECTS" ]]; then DIR=$PROJECTS/$ORG/$PROJECT; fi
+if [[ $PROJECT_DIR_ARG == */* ]]; then
+    DIR=$(realpath -m -- "$PROJECT_DIR_ARG")
+fi
+DIR=${FORGEJO_PROJECT_DIR:-$DIR}
+BLOCK=$SSH_DIR/forgejo-project.d/$ALIAS.conf
+for p in "$DIR" "$KEY" "$SSH_CONFIG" "$BLOCK" "$STATE"; do
+    safe_field "$p" && plain_path "$p" || die "Use absolute paths without symlinks or control characters: $p"
+done
+# SSH config interpolation is deliberately restricted to safe literal paths.
+for p in "$KEY" "$BLOCK"; do [[ $p != *'"'* && $p != *'\'* && $p != *'%'* && $p != *'$'* ]] || die "Unsupported SSH path: $p"; done
+safe_field "$REMOTE" || die 'Invalid remote URL'
+[[ ! -e $DIR || -d $DIR ]] || die 'Project path is not a directory'
+mkdir -p -- "$(dirname -- "$MANIFEST")"
+touch -- "$MANIFEST"
+# Avoid accidentally reusing one manifest for a different directory.
+LOCATION=${MANIFEST%/*}/project-path
+if [[ -f $LOCATION ]]; then
+    [[ $(cat -- "$LOCATION") == "$DIR" ]] || die 'This project is already tracked in another directory'
+else printf '%s\n' "$DIR" > "$LOCATION"; fi
+
+make_dir "$SSH_DIR"
+make_dir "$(dirname -- "$KEY")"
+if [[ ! -e $KEY && ! -e $KEY.pub ]]; then
+    ssh-keygen -t ed25519 -f "$KEY" -C "$ORG/$PROJECT@$ENV_NAME"
+    track_file "$KEY"; track_file "$KEY.pub"
+elif [[ ! -f $KEY || ! -f $KEY.pub || -L $KEY.pub ]]; then
+    die 'Incomplete or unsafe existing key pair; resolve manually'
+fi
+
+make_dir "$(dirname -- "$SSH_CONFIG")"
+# Keep the main SSH config, even if it did not previously exist.
+if [[ ! -e $SSH_CONFIG ]]; then touch -- "$SSH_CONFIG"; fi
+include="Include \"$BLOCK\""
+if [[ ! -e $BLOCK ]]; then
+    make_dir "$(dirname -- "$BLOCK")"
+    cat > "$BLOCK" <<EOF
+Host $ALIAS
+    HostName $HOST
+    Port $PORT
+    User $SSH_USER
+    IdentityFile "$KEY"
+    IdentitiesOnly yes
+    StrictHostKeyChecking yes
+Host *
+EOF
+    track_file "$BLOCK"
+fi
+if ! grep -Fxq -- "$include" "$SSH_CONFIG"; then
+    # Include first, before wildcard defaults. Reset Host context in block.
+    tmp=$(mktemp "${SSH_CONFIG}.XXXXXX")
+    { printf '%s\n' "$include"; cat -- "$SSH_CONFIG"; } > "$tmp"
+    chmod --reference="$SSH_CONFIG" "$tmp"
+    mv -- "$tmp" "$SSH_CONFIG"
+    track INCLUDE "$SSH_CONFIG" "$include"
+fi
+
+make_dir "$DIR"
+cd -- "$DIR"
+if [[ ! -e .git ]]; then
+    # Do not initialise a nested repository accidentally.
+    if git rev-parse --is-inside-work-tree >/dev/null 2>&1; then die 'Current directory belongs to another Git repository'; fi
+    git init -b "$BRANCH"
+    track GIT "$DIR/.git"
+fi
+if git remote get-url origin >/dev/null 2>&1; then
+    [[ $(git remote get-url origin) == "$REMOTE" ]] || die 'Existing origin differs; left unchanged'
+else
+    git remote add origin "$REMOTE"
+    track REMOTE "$DIR" "$REMOTE"
+fi
+
+# Authenticate and fetch before importing files, so the remote wins on
+# initial setup. A newly generated key must be registered before this works.
+printf '\nRegister this public key in Forgejo (prefer a writable deploy key):\n'
+cat -- "$KEY.pub"
+printf '\nVerify the server host key before connecting.\nTest: ssh -T %q\n' "$ALIAS"
+if ! git fetch origin; then
+    printf '\nFetch failed. Register the key, verify the host key and rerun.\nNo template files have been imported.\n' >&2
+    exit 1
+fi
+
+# Configure only this repository, not the user's global Git settings.
+# Git 2.37+ automatically sets upstream on the first successful push.
+if ! git config --local --get push.autoSetupRemote >/dev/null; then
+    git config --local push.autoSetupRemote true
+    track GIT_CONFIG "$DIR" 'push.autoSetupRemote=true'
+fi
+current=$(git symbolic-ref --quiet --short HEAD) || die 'Detached HEAD; select a branch before rerunning'
+[[ $current == "$BRANCH" ]] || die "Current branch is $current, expected $BRANCH; no branch switched"
+if git show-ref --verify --quiet "refs/remotes/origin/$BRANCH"; then
+    if ! git rev-parse --verify HEAD >/dev/null 2>&1; then
+        # Unborn local branch: start from remote history, without forcing
+        # checkout or overwriting conflicting untracked files.
+        git checkout -B "$BRANCH" "origin/$BRANCH"
+    elif git merge-base --is-ancestor HEAD "origin/$BRANCH"; then
+        git merge --ff-only "origin/$BRANCH"
+    elif ! git merge-base --is-ancestor "origin/$BRANCH" HEAD; then
+        die 'Local and remote histories diverge; no automatic merge or template import performed'
+    fi
+    upstream=$(git for-each-ref --format='%(upstream:short)' "refs/heads/$BRANCH")
+    if [[ -z $upstream ]]; then
+        git branch --set-upstream-to="origin/$BRANCH" "$BRANCH"
+        track UPSTREAM "$DIR" "$BRANCH"
+    elif [[ $upstream != "origin/$BRANCH" ]]; then
+        die "Existing upstream differs: $upstream"
+    fi
+else
+    printf '\nRemote branch %s does not exist yet; first git push will set upstream.\n' "$BRANCH"
+fi
+
+if [[ -n $REPOWORK ]]; then
+    tmp=$(mktemp -d)
+    trap 'rm -rf -- "$tmp"' EXIT
+    git clone --depth 1 --branch "$REPOWORK_BRANCH" -- "$REPOWORK" "$tmp/template"
+    # Copy regular files and directories only; never overwrite existing files.
+    while IFS= read -r -d '' src; do
+        relative=${src#"$tmp/template/"}; dest=$DIR/$relative
+        if ! safe_field "$dest" || ! plain_path "$dest"; then echo "Skip unsafe path: $relative"; continue; fi
+        if [[ -e $dest || -L $dest ]]; then continue; fi
+        if [[ -d $src && ! -L $src ]]; then make_dir "$dest"
+        elif [[ -f $src && ! -L $src && -d $(dirname -- "$dest") ]]; then
+            cp -p -- "$src" "$dest"
+            [[ $relative != watch-git.sh ]] || chmod u+x -- "$dest"
+            track_file "$dest"
+        fi
+    done < <(find "$tmp/template" -mindepth 1 -name .git -prune -o -mindepth 1 -print0)
+fi
+printf '\nProject: %s\nSSH alias: %s\nWorkstation: %s\n' "$DIR" "$ALIAS" "$ENV_NAME"
+git remote -v
+printf '\nEnter project: cd %q\n' "$DIR"
