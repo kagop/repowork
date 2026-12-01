@@ -1,15 +1,18 @@
 #!/usr/bin/env bash
 set -euo pipefail
-cd "$(dirname "$0")"
+
+invocation_dir=$PWD
+script_dir=$(cd -- "$(dirname -- "$0")" && pwd)
+repo_dir=$script_dir
 
 interval=5
 target_branch=''
-legacy_interval_set=0
+positional_args=()
 while (($#)); do
   case "$1" in
     -b|--branch)
       if (($# < 2)) || [[ -z "$2" ]]; then
-        printf 'Usage: %s [poll-seconds] [--branch BRANCH] [--interval SECONDS]\n' "$0" >&2
+        printf 'Usage: %s [BRANCH] [DIRECTORY] [--branch BRANCH] [--interval SECONDS]\n' "$0" >&2
         exit 2
       fi
       target_branch=$2
@@ -17,30 +20,58 @@ while (($#)); do
       ;;
     -i|--interval)
       if (($# < 2)) || [[ -z "$2" ]]; then
-        printf 'Usage: %s [poll-seconds] [--branch BRANCH] [--interval SECONDS]\n' "$0" >&2
+        printf 'Usage: %s [BRANCH] [DIRECTORY] [--branch BRANCH] [--interval SECONDS]\n' "$0" >&2
         exit 2
       fi
       interval=$2
       shift 2
       ;;
     --help|-h)
-      printf 'Usage: %s [poll-seconds] [--branch BRANCH] [--interval SECONDS]\n' "$0"
+      printf 'Usage: %s [BRANCH] [DIRECTORY] [--branch BRANCH] [--interval SECONDS]\n' "$0"
       exit 0
       ;;
     *)
-      if ((legacy_interval_set)) || [[ ! "$1" =~ ^[1-9][0-9]*$ ]]; then
-        printf 'Usage: %s [poll-seconds] [--branch BRANCH] [--interval SECONDS]\n' "$0" >&2
-        exit 2
-      fi
-      interval=$1
-      legacy_interval_set=1
+      positional_args+=("$1")
       shift
       ;;
   esac
 done
 
+if ((${#positional_args[@]} > 2)); then
+  printf 'Usage: %s [BRANCH] [DIRECTORY] [--branch BRANCH] [--interval SECONDS]\n' "$0" >&2
+  exit 2
+fi
+if ((${#positional_args[@]} >= 1)); then
+  if [[ -z "$target_branch" ]]; then
+    target_branch=${positional_args[0]}
+    if ((${#positional_args[@]} == 2)); then
+      repo_dir=${positional_args[1]}
+    fi
+  elif ((${#positional_args[@]} == 1)); then
+    repo_dir=${positional_args[0]}
+  else
+    printf 'Specify the branch either positionally or with --branch, not both.\n' >&2
+    exit 2
+  fi
+fi
+if [[ "$repo_dir" != "$script_dir" ]]; then
+  if [[ "$repo_dir" != /* ]]; then
+    repo_dir="$invocation_dir/$repo_dir"
+  fi
+fi
+
+if [[ ! -d "$repo_dir" ]]; then
+  printf 'Directory not found: %s\n' "$repo_dir" >&2
+  exit 2
+fi
+cd -- "$repo_dir"
+if ! git rev-parse --show-toplevel >/dev/null 2>&1; then
+  printf 'Not a Git repository: %s\n' "$repo_dir" >&2
+  exit 2
+fi
+
 if ! [[ "$interval" =~ ^[1-9][0-9]*$ ]]; then
-  printf 'Usage: %s [poll-seconds] [--branch BRANCH] [--interval SECONDS]\n' "$0" >&2
+  printf 'Interval must be a positive whole number of seconds.\n' >&2
   exit 2
 fi
 
