@@ -2,10 +2,61 @@
 set -euo pipefail
 cd "$(dirname "$0")"
 
-interval=${1:-5}
+interval=5
+target_branch=''
+legacy_interval_set=0
+while (($#)); do
+  case "$1" in
+    -b|--branch)
+      if (($# < 2)) || [[ -z "$2" ]]; then
+        printf 'Usage: %s [poll-seconds] [--branch BRANCH] [--interval SECONDS]\n' "$0" >&2
+        exit 2
+      fi
+      target_branch=$2
+      shift 2
+      ;;
+    -i|--interval)
+      if (($# < 2)) || [[ -z "$2" ]]; then
+        printf 'Usage: %s [poll-seconds] [--branch BRANCH] [--interval SECONDS]\n' "$0" >&2
+        exit 2
+      fi
+      interval=$2
+      shift 2
+      ;;
+    --help|-h)
+      printf 'Usage: %s [poll-seconds] [--branch BRANCH] [--interval SECONDS]\n' "$0"
+      exit 0
+      ;;
+    *)
+      if ((legacy_interval_set)) || [[ ! "$1" =~ ^[1-9][0-9]*$ ]]; then
+        printf 'Usage: %s [poll-seconds] [--branch BRANCH] [--interval SECONDS]\n' "$0" >&2
+        exit 2
+      fi
+      interval=$1
+      legacy_interval_set=1
+      shift
+      ;;
+  esac
+done
+
 if ! [[ "$interval" =~ ^[1-9][0-9]*$ ]]; then
-  printf 'Usage: %s [poll-seconds]\n' "$0" >&2
+  printf 'Usage: %s [poll-seconds] [--branch BRANCH] [--interval SECONDS]\n' "$0" >&2
   exit 2
+fi
+
+if [[ -n "$target_branch" ]]; then
+  if ! git check-ref-format --branch "$target_branch" >/dev/null 2>&1; then
+    printf 'Invalid branch name: %s\n' "$target_branch" >&2
+    exit 2
+  fi
+  if git show-ref --verify --quiet "refs/heads/$target_branch"; then
+    git switch "$target_branch"
+  elif git show-ref --verify --quiet "refs/remotes/origin/$target_branch"; then
+    git switch --track -c "$target_branch" "origin/$target_branch"
+  else
+    printf 'Branch not found locally or on origin: %s\n' "$target_branch" >&2
+    exit 1
+  fi
 fi
 
 last_state=''
