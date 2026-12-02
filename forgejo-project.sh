@@ -202,7 +202,17 @@ touch -- "$MANIFEST"
 # Avoid accidentally reusing one manifest for a different directory.
 LOCATION=${MANIFEST%/*}/project-path
 if [[ -f $LOCATION ]]; then
-    [[ $(cat -- "$LOCATION") == "$DIR" ]] || die 'This project is already tracked in another directory'
+    recorded_dir=$(cat -- "$LOCATION")
+    if [[ $recorded_dir != "$DIR" ]]; then
+        if [[ ! -e $recorded_dir && ! -L $recorded_dir ]]; then
+            printf 'Stale project path marker: %s\nRecorded directory no longer exists: %s\nUpdating marker to: %s\n' \
+                "$LOCATION" "$recorded_dir" "$DIR" >&2
+            printf '%s\n' "$DIR" > "$LOCATION"
+            track LOCATION "$LOCATION" "$DIR"
+        else
+            die "This project is already tracked in another directory.\n  Marker: $LOCATION\n  Recorded directory: $recorded_dir\n  Requested directory: $DIR\nUse --remove for the recorded directory, or set FORGEJO_PROJECT_DIR to its intended location."
+        fi
+    fi
 else
     printf '%s\n' "$DIR" > "$LOCATION"
     track LOCATION "$LOCATION" "$DIR"
