@@ -5,7 +5,7 @@ umask 077
 # Requires Bash 4.3+, Git, OpenSSH and GNU coreutils (Linux).
 CONFIG=${FORGEJO_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/forgejo-project/config.env}
 STATE=${FORGEJO_STATE_DIR:-${XDG_STATE_HOME:-$HOME/.local/state}/forgejo-project}
-usage() { echo 'Usage: forgejo-project.sh [--status | --remove [--dry-run]] ORG PROJECTDIR'; }
+usage() { echo 'Usage: forgejo-project.sh [--status | --remove [--dry-run]] ORG PROJECTPATH REPONAME'; }
 die() { echo "Error: $*" >&2; exit 1; }
 action=setup; dry=false
 while [[ ${1:-} == --* ]]; do
@@ -30,7 +30,6 @@ FORGEJO_HOST=
 FORGEJO_ENV_NAME=
 FORGEJO_PORT=22
 FORGEJO_SSH_USER=git
-FORGEJO_REMOTE_ORG=
 FORGEJO_BRANCH=main
 REPOWORK_URL=https://github.com/kagop/repowork.git
 REPOWORK_BRANCH=main
@@ -52,20 +51,28 @@ fi
 if [[ -f $CONFIG ]]; then
     while IFS='=' read -r name value || [[ -n $name ]]; do
         case $name in
-            FORGEJO_HOST|FORGEJO_ENV_NAME|FORGEJO_PORT|FORGEJO_SSH_USER|FORGEJO_REMOTE_ORG|FORGEJO_BRANCH|REPOWORK_URL|REPOWORK_BRANCH|PROJECTS_DIR|SSH_DIR|SSH_CONFIG|FORGEJO_PROJECT_DIR|FORGEJO_ALIAS|FORGEJO_KEY_FILE|FORGEJO_REMOTE)
+            FORGEJO_HOST|FORGEJO_ENV_NAME|FORGEJO_PORT|FORGEJO_SSH_USER|FORGEJO_BRANCH|REPOWORK_URL|REPOWORK_BRANCH|PROJECTS_DIR|SSH_DIR|SSH_CONFIG|FORGEJO_PROJECT_DIR|FORGEJO_ALIAS|FORGEJO_KEY_FILE|FORGEJO_REMOTE)
                 [[ -v $name ]] || printf -v "$name" '%s' "$value";;
         esac
     done < "$CONFIG"
+    # This setting was replaced by the explicit ORG positional argument.
+    if grep -q '^FORGEJO_REMOTE_ORG=' "$CONFIG"; then
+        tmp=$(mktemp "${CONFIG}.XXXXXX")
+        awk '!/^FORGEJO_REMOTE_ORG=/' "$CONFIG" > "$tmp"
+        chmod --reference="$CONFIG" "$tmp"
+        mv -- "$tmp" "$CONFIG"
+        printf 'Removed obsolete FORGEJO_REMOTE_ORG setting from %s\n' "$CONFIG"
+    fi
 fi
 
-[[ $# == 2 ]] || { usage; exit 1; }
-ORG=$1; PROJECT_DIR_ARG=$2
-PROJECT=$(basename -- "$PROJECT_DIR_ARG")
+[[ $# == 3 ]] || { usage; exit 1; }
+ORG=$1; PROJECT_DIR_ARG=$2; PROJECT=$3
 valid_name() { [[ $1 =~ ^[a-zA-Z0-9_][a-zA-Z0-9_.-]*$ ]]; }
-valid_name "$ORG" && valid_name "$PROJECT" || die 'Invalid organisation or project name'
-MANIFEST=$STATE/$ORG/$PROJECT/manifest.tsv
 # TSV records use absolute paths without tabs or newlines.
 safe_field() { [[ $1 != *$'\t'* && $1 != *$'\n'* && $1 != *$'\r'* ]]; }
+valid_name "$ORG" && valid_name "$PROJECT" || die 'Invalid organisation or repository name'
+safe_field "$PROJECT_DIR_ARG" || die 'Project path contains unsupported control characters'
+MANIFEST=$STATE/$ORG/$PROJECT/manifest.tsv
 track() { printf '%s\t%s\t%s\n' "$1" "$2" "${3:-}" >> "$MANIFEST"; }
 hash_file() { sha256sum < "$1" | cut -d ' ' -f1; }
 track_file() { track FILE "$1" "$(hash_file "$1")"; }
@@ -168,7 +175,7 @@ fi
 HOST=${FORGEJO_HOST:-}; PORT=${FORGEJO_PORT:-22}
 ENV_NAME=${FORGEJO_ENV_NAME:-$(hostname)}
 [[ -n $ENV_NAME && $ENV_NAME != *$'\n'* && $ENV_NAME != *$'\r'* && $ENV_NAME != *$'\t'* ]] || die 'Invalid workstation name'
-SSH_USER=${FORGEJO_SSH_USER:-git}; REMOTE_ORG=${FORGEJO_REMOTE_ORG:-$ORG}
+SSH_USER=${FORGEJO_SSH_USER:-git}
 BRANCH=${FORGEJO_BRANCH:-main}; PROJECTS=${PROJECTS_DIR:-$HOME/projects}
 SSH_DIR=${SSH_DIR:-$HOME/.ssh}; SSH_CONFIG=${SSH_CONFIG:-$SSH_DIR/config}
 REPOWORK=${REPOWORK_URL-https://github.com/kagop/repowork.git}
@@ -176,17 +183,15 @@ REPOWORK_BRANCH=${REPOWORK_BRANCH:-main}
 [[ -n $HOST ]] || die "Set FORGEJO_HOST in $CONFIG"
 [[ $HOST =~ ^[a-zA-Z0-9][a-zA-Z0-9.:-]*$ ]] || die 'Invalid hostname'
 [[ $PORT =~ ^[0-9]{1,5}$ ]] && (( 10#$PORT >= 1 && 10#$PORT <= 65535 )) || die 'Invalid port'
-for name in "$SSH_USER" "$REMOTE_ORG"; do valid_name "$name" || die "Invalid name: $name"; done
+valid_name "$SSH_USER" || die "Invalid SSH user: $SSH_USER"
 ALIAS=${FORGEJO_ALIAS:-forgejo-$ORG-$PROJECT}
 valid_name "$ALIAS" || die 'Invalid SSH alias'
 KEY=${FORGEJO_KEY_FILE:-$SSH_DIR/id_ed25519_${ORG}_${PROJECT}}
-REMOTE=${FORGEJO_REMOTE:-ssh://$ALIAS/$REMOTE_ORG/$PROJECT.git}
-DIR=$PWD
-if [[ $PWD == "$HOME" || $PWD == "$PROJECTS" || $PWD == "$PROJECTS/"* ]]; then
-    DIR=$PROJECTS/$ORG/$PROJECT
-fi
-if [[ $PROJECT_DIR_ARG == */* ]]; then
-    DIR=$(realpath -m -- "$PROJECT_DIR_ARG")
+REMOTE=${FORGEJO_REMOTE:-ssh://$ALIAS/$ORG/$PROJECT.git}
+if [[ $PROJECT_DIR_ARG == /* ]]; then
+    DIR=$(realpath -m -- "$PROJECT_DIR_ARG/$PROJECT")
+else
+    DIR=$(realpath -m -- "$PROJECTS/$PROJECT_DIR_ARG/$PROJECT")
 fi
 DIR=${FORGEJO_PROJECT_DIR:-$DIR}
 BLOCK=$SSH_DIR/forgejo-project.d/$ALIAS.conf
@@ -210,7 +215,9 @@ if [[ -f $LOCATION ]]; then
             printf '%s\n' "$DIR" > "$LOCATION"
             track LOCATION "$LOCATION" "$DIR"
         else
-            die "This project is already tracked in another directory.\n  Marker: $LOCATION\n  Recorded directory: $recorded_dir\n  Requested directory: $DIR\nUse --remove for the recorded directory, or set FORGEJO_PROJECT_DIR to its intended location."
+            printf 'Error: This project is already tracked in another directory.\n  Marker: %s\n  Recorded directory: %s\n  Requested directory: %s\nUse --remove for the recorded directory, or set FORGEJO_PROJECT_DIR to its intended location.\n' \
+                "$LOCATION" "$recorded_dir" "$DIR" >&2
+            exit 1
         fi
     fi
 else
@@ -267,7 +274,9 @@ fi
 if git remote get-url origin >/dev/null 2>&1; then
     current_remote=$(git remote get-url origin)
     if [[ $current_remote != "$REMOTE" ]]; then
-        die "Existing origin differs; left unchanged.\n  Existing origin: $current_remote\n  Expected origin: $REMOTE\nSet FORGEJO_REMOTE in $CONFIG to the intended URL, or review and update origin manually."
+        printf 'Error: Existing origin differs; left unchanged.\n  Existing origin: %s\n  Expected origin: %s\nSet FORGEJO_REMOTE in %s to the intended URL, or review and update origin manually.\n' \
+            "$current_remote" "$REMOTE" "$CONFIG" >&2
+        exit 1
     fi
 else
     git remote add origin "$REMOTE"
