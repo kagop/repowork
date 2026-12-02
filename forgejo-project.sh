@@ -262,12 +262,12 @@ marker_count=$(grep -Fxc -- "$marker" "$SSH_CONFIG" || true)
 [[ $marker_count -le 1 ]] || die "Expected at most one '$marker' marker in $SSH_CONFIG; found $marker_count"
 tmp=$(mktemp "${SSH_CONFIG}.XXXXXX")
 if [[ $marker_count == 1 ]]; then
-    awk -v marker="$marker" -v include="$include" \
-        '$0 == include { next } $0 == marker { print; print include; next } { print }' \
+    awk -v marker="$marker" -v include_line="$include" \
+        '$0 == include_line { next } $0 == marker { print; print include_line; next } { print }' \
         "$SSH_CONFIG" > "$tmp"
 else
     { printf '%s\n%s\n' "$marker" "$include"
-      awk -v include="$include" '$0 != include' "$SSH_CONFIG"; } > "$tmp"
+      awk -v include_line="$include" '$0 != include_line' "$SSH_CONFIG"; } > "$tmp"
 fi
 chmod --reference="$SSH_CONFIG" "$tmp"
 mv -- "$tmp" "$SSH_CONFIG"
