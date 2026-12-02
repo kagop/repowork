@@ -218,6 +218,7 @@ else
     printf '%s\n' "$DIR" > "$LOCATION"
     track LOCATION "$LOCATION" "$DIR"
 fi
+make_dir "$DIR"
 
 make_dir "$SSH_DIR"
 make_dir "$(dirname -- "$KEY")"
@@ -274,7 +275,6 @@ fi
 host_record=$(printf 'SSH_HOST\t%s\t%s' "$SSH_CONFIG" "$ALIAS")
 if ! grep -Fqx -- "$host_record" "$MANIFEST"; then track SSH_HOST "$SSH_CONFIG" "$ALIAS"; fi
 
-make_dir "$DIR"
 cd -- "$DIR"
 if [[ ! -e .git ]]; then
     # Do not initialise a nested repository accidentally.
