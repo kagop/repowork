@@ -226,6 +226,8 @@ if [[ ! -e $KEY && ! -e $KEY.pub ]]; then
 elif [[ ! -f $KEY || ! -f $KEY.pub || -L $KEY.pub ]]; then
     die 'Incomplete or unsafe existing key pair; resolve manually'
 fi
+printf '\nCopy this public key into Forgejo (prefer a writable deploy key):\n'
+cat -- "$KEY.pub"
 
 make_dir "$(dirname -- "$SSH_CONFIG")"
 # Keep the main SSH config, even if it did not previously exist.
@@ -271,8 +273,6 @@ fi
 
 # Authenticate and fetch before importing files, so the remote wins on
 # initial setup. A newly generated key must be registered before this works.
-printf '\nRegister this public key in Forgejo (prefer a writable deploy key):\n'
-cat -- "$KEY.pub"
 printf '\nVerify the server host key before connecting.\nTest: ssh -T %q\n' "$ALIAS"
 if ! git fetch origin; then
     printf '\nFetch failed. Register the key, verify the host key and rerun.\nNo template files have been imported.\n' >&2
