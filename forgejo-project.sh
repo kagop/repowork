@@ -93,16 +93,7 @@ make_dir() {
     track DIR "$p"
 }
 
-# Remove legacy Include lines and directly managed SSH host sections.
-remove_line() {
-    local file=$1 line=$2 tmp count
-    count=$(grep -Fxc -- "$line" "$file" || true)
-    [[ $count == 1 ]] || return 1
-    tmp=$(mktemp "${file}.XXXXXX")
-    grep -Fxv -- "$line" "$file" > "$tmp" || [[ $? == 1 ]]
-    chmod --reference="$file" "$tmp"
-    mv -- "$tmp" "$file"
-}
+# Remove directly managed SSH host sections.
 remove_host_section() {
     local file=$1 alias=$2 start="# forgejoscript begin $2" end="# forgejoscript end $2" tmp
     [[ $(grep -Fxc -- "$start" "$file" || true) == 1 &&
@@ -123,7 +114,7 @@ if [[ $action != setup ]]; then
     fi
     remaining=$(mktemp)
     trap 'rm -f -- "$remaining"' EXIT
-    # Reverse order: detach SSH include and remote before deleting their files.
+    # Reverse order: detach SSH host entry and remote before deleting files.
     while IFS=$'\t' read -r type path value; do
         keep=true
         if ! plain_path "$path"; then
@@ -141,12 +132,6 @@ if [[ $action != setup ]]; then
                     else
                         echo "Remove directory if empty: $path"
                         if ! $dry; then rmdir -- "$path" 2>/dev/null && keep=false || true; fi
-                    fi;;
-                INCLUDE)
-                    if [[ ! -f $path ]] || ! grep -Fxq -- "$value" "$path"; then keep=false
-                    else
-                        echo "Remove SSH include: $value"
-                        if ! $dry; then remove_line "$path" "$value" && keep=false || true; fi
                     fi;;
                 SSH_HOST)
                     start="# forgejoscript begin $value"
