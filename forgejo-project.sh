@@ -135,13 +135,6 @@ if [[ $action != setup ]]; then
                 INCLUDE)
                     if [[ ! -f $path ]] || ! grep -Fxq -- "$value" "$path"; then keep=false
                     else
-                        block=${value#Include \"}; block=${block%\"}
-                        expected=$(awk -F '\t' -v p="$block" '$1 == "FILE" && $2 == p {print $3}' "$MANIFEST")
-                        if [[ -f $block && ( -z $expected || $(hash_file "$block") != "$expected" ) ]]; then
-                            echo "Preserve include for existing or modified SSH block: $block"
-                            printf '%s\t%s\t%s\n' "$type" "$path" "$value" >> "$remaining"
-                            continue
-                        fi
                         echo "Remove SSH include: $value"
                         if ! $dry; then remove_line "$path" "$value" && keep=false || true; fi
                     fi;;
