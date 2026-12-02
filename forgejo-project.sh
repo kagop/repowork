@@ -67,6 +67,7 @@ fi
 
 [[ $# == 3 ]] || { usage; exit 1; }
 ORG=$1; PROJECT_DIR_ARG=$2; PROJECT=$3
+[[ -n $PROJECT_DIR_ARG ]] || die 'Project path cannot be empty'
 valid_name() { [[ $1 =~ ^[a-zA-Z0-9_][a-zA-Z0-9_.-]*$ ]]; }
 # TSV records use absolute paths without tabs or newlines.
 safe_field() { [[ $1 != *$'\t'* && $1 != *$'\n'* && $1 != *$'\r'* ]]; }
@@ -179,9 +180,11 @@ REPOWORK_BRANCH=${REPOWORK_BRANCH:-main}
 [[ $HOST =~ ^[a-zA-Z0-9][a-zA-Z0-9.:-]*$ ]] || die 'Invalid hostname'
 [[ $PORT =~ ^[0-9]{1,5}$ ]] && (( 10#$PORT >= 1 && 10#$PORT <= 65535 )) || die 'Invalid port'
 valid_name "$SSH_USER" || die "Invalid SSH user: $SSH_USER"
-ALIAS=${FORGEJO_ALIAS:-forgejo-$ORG-$PROJECT}
+PROJECT_PATH_NAME=$(basename -- "$PROJECT_DIR_ARG")
+ALIAS=${FORGEJO_ALIAS:-forgejo-$PROJECT_PATH_NAME-$PROJECT}
 valid_name "$ALIAS" || die 'Invalid SSH alias'
-KEY=${FORGEJO_KEY_FILE:-$SSH_DIR/id_ed25519_${ORG}_${PROJECT}}
+KEY_ORG=${ORG//-/_}; KEY_PATH=${PROJECT_PATH_NAME//-/_}; KEY_PROJECT=${PROJECT//-/_}
+KEY=${FORGEJO_KEY_FILE:-$SSH_DIR/id_ed25519_${KEY_ORG}_${KEY_PATH}_${KEY_PROJECT}}
 REMOTE=${FORGEJO_REMOTE:-ssh://$ALIAS/$ORG/$PROJECT.git}
 if [[ $PROJECT_DIR_ARG == /* ]]; then
     DIR=$(realpath -m -- "$PROJECT_DIR_ARG/$PROJECT")
@@ -228,8 +231,6 @@ if [[ ! -e $KEY && ! -e $KEY.pub ]]; then
 elif [[ ! -f $KEY || ! -f $KEY.pub || -L $KEY.pub ]]; then
     die 'Incomplete or unsafe existing key pair; resolve manually'
 fi
-printf '\nCopy this public key into Forgejo (prefer a writable deploy key):\n'
-cat -- "$KEY.pub"
 
 make_dir "$(dirname -- "$SSH_CONFIG")"
 # Keep the main SSH config, even if it did not previously exist.
@@ -251,17 +252,16 @@ host_end_count=$(grep -Fxc -- "$host_end" "$SSH_CONFIG" || true)
 if [[ $host_start_count == 0 && $host_end_count == 0 ]]; then
     tmp=$(mktemp "${SSH_CONFIG}.XXXXXX")
     awk -v marker="$marker" -v start_marker="$host_start" -v end_marker="$host_end" \
-        -v alias="$ALIAS" -v hostname="$HOST" -v port="$PORT" -v user="$SSH_USER" -v key="$KEY" \
+        -v host_alias="$ALIAS" -v hostname="$HOST" -v port="$PORT" -v user="$SSH_USER" -v key="$KEY" \
         '$0 == marker {
             print
             print start_marker
-            print "Host " alias
+            print "Host " host_alias
             print "    HostName " hostname
-            print "    Port " port
             print "    User " user
+            print "    Port " port
             print "    IdentityFile \"" key "\""
             print "    IdentitiesOnly yes"
-            print "    StrictHostKeyChecking yes"
             print "Host *"
             print end_marker
             next
@@ -275,12 +275,29 @@ fi
 host_record=$(printf 'SSH_HOST\t%s\t%s' "$SSH_CONFIG" "$ALIAS")
 if ! grep -Fqx -- "$host_record" "$MANIFEST"; then track SSH_HOST "$SSH_CONFIG" "$ALIAS"; fi
 
+printf '\nCopy this public key into Forgejo (prefer a writable deploy key):\n'
+cat -- "$KEY.pub"
+if [[ ! -e $DIR/.git ]] || ! git -C "$DIR" rev-parse --verify HEAD >/dev/null 2>&1; then
+    read -r -p 'After the admin registers this key in Forgejo, press Enter to continue (Ctrl-C to stop): ' _
+fi
+
 cd -- "$DIR"
 if [[ ! -e .git ]]; then
     # Do not initialise a nested repository accidentally.
     if git rev-parse --is-inside-work-tree >/dev/null 2>&1; then die 'Current directory belongs to another Git repository'; fi
-    git init -b "$BRANCH"
-    track GIT "$DIR/.git"
+    if [[ -z $(find . -mindepth 1 -maxdepth 1 -print -quit) ]]; then
+        if git ls-remote --exit-code --heads "$REMOTE" "refs/heads/$BRANCH" >/dev/null 2>&1; then
+            git clone --branch "$BRANCH" -- "$REMOTE" .
+            track GIT "$DIR/.git"
+            track REMOTE "$DIR" "$REMOTE"
+        else
+            git init -b "$BRANCH"
+            track GIT "$DIR/.git"
+        fi
+    else
+        git init -b "$BRANCH"
+        track GIT "$DIR/.git"
+    fi
 fi
 if git remote get-url origin >/dev/null 2>&1; then
     current_remote=$(git remote get-url origin)
