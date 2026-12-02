@@ -93,14 +93,24 @@ make_dir() {
     track DIR "$p"
 }
 
-# Each SSH block is stored separately so removal can compare exact content.
-# The block is included from the user's SSH config using an exact Include line.
+# Remove legacy Include lines and directly managed SSH host sections.
 remove_line() {
     local file=$1 line=$2 tmp count
     count=$(grep -Fxc -- "$line" "$file" || true)
     [[ $count == 1 ]] || return 1
     tmp=$(mktemp "${file}.XXXXXX")
     grep -Fxv -- "$line" "$file" > "$tmp" || [[ $? == 1 ]]
+    chmod --reference="$file" "$tmp"
+    mv -- "$tmp" "$file"
+}
+remove_host_section() {
+    local file=$1 alias=$2 start="# forgejoscript begin $2" end="# forgejoscript end $2" tmp
+    [[ $(grep -Fxc -- "$start" "$file" || true) == 1 &&
+       $(grep -Fxc -- "$end" "$file" || true) == 1 ]] || return 1
+    tmp=$(mktemp "${file}.XXXXXX")
+    awk -v start_marker="$start" -v end_marker="$end" \
+        '$0 == start_marker { inside=1; next } $0 == end_marker { inside=0; next } !inside { print }' \
+        "$file" > "$tmp"
     chmod --reference="$file" "$tmp"
     mv -- "$tmp" "$file"
 }
@@ -137,6 +147,13 @@ if [[ $action != setup ]]; then
                     else
                         echo "Remove SSH include: $value"
                         if ! $dry; then remove_line "$path" "$value" && keep=false || true; fi
+                    fi;;
+                SSH_HOST)
+                    start="# forgejoscript begin $value"
+                    if [[ ! -f $path ]] || ! grep -Fxq -- "$start" "$path"; then keep=false
+                    else
+                        echo "Remove SSH host entry: $value"
+                        if ! $dry; then remove_host_section "$path" "$value" && keep=false || true; fi
                     fi;;
                 REMOTE)
                     current=$(git -C "$path" config --local --get remote.origin.url 2>/dev/null || true)
@@ -187,12 +204,11 @@ else
     DIR=$(realpath -m -- "$PROJECTS/$PROJECT_DIR_ARG/$PROJECT")
 fi
 DIR=${FORGEJO_PROJECT_DIR:-$DIR}
-BLOCK=$SSH_DIR/forgejo-project.d/$ALIAS.conf
-for p in "$DIR" "$KEY" "$SSH_CONFIG" "$BLOCK" "$STATE"; do
+for p in "$DIR" "$KEY" "$SSH_CONFIG" "$STATE"; do
     safe_field "$p" && plain_path "$p" || die "Use absolute paths without symlinks or control characters: $p"
 done
 # SSH config interpolation is deliberately restricted to safe literal paths.
-for p in "$KEY" "$BLOCK"; do [[ $p != *'"'* && $p != *'\'* && $p != *'%'* && $p != *'$'* ]] || die "Unsupported SSH path: $p"; done
+[[ $KEY != *'"'* && $KEY != *'\'* && $KEY != *'%'* && $KEY != *'$'* ]] || die "Unsupported SSH path: $KEY"
 safe_field "$REMOTE" || die 'Invalid remote URL'
 [[ ! -e $DIR || -d $DIR ]] || die 'Project path is not a directory'
 mkdir -p -- "$(dirname -- "$MANIFEST")"
@@ -232,39 +248,46 @@ cat -- "$KEY.pub"
 make_dir "$(dirname -- "$SSH_CONFIG")"
 # Keep the main SSH config, even if it did not previously exist.
 if [[ ! -e $SSH_CONFIG ]]; then touch -- "$SSH_CONFIG"; fi
-include="Include \"$BLOCK\""
-if [[ ! -e $BLOCK ]]; then
-    make_dir "$(dirname -- "$BLOCK")"
-    cat > "$BLOCK" <<EOF
-Host $ALIAS
-    HostName $HOST
-    Port $PORT
-    User $SSH_USER
-    IdentityFile "$KEY"
-    IdentitiesOnly yes
-    StrictHostKeyChecking yes
-Host *
-EOF
-    track_file "$BLOCK"
-fi
 # Keep managed hosts together below a stable marker near the top of config.
 marker='# forgejoscript hosts'
-include_count=$(grep -Fxc -- "$include" "$SSH_CONFIG" || true)
-[[ $include_count -le 1 ]] || die "Expected at most one project include in $SSH_CONFIG; found $include_count"
 marker_count=$(grep -Fxc -- "$marker" "$SSH_CONFIG" || true)
 [[ $marker_count -le 1 ]] || die "Expected at most one '$marker' marker in $SSH_CONFIG; found $marker_count"
-tmp=$(mktemp "${SSH_CONFIG}.XXXXXX")
-if [[ $marker_count == 1 ]]; then
-    awk -v marker="$marker" -v include_line="$include" \
-        '$0 == include_line { next } $0 == marker { print; print include_line; next } { print }' \
-        "$SSH_CONFIG" > "$tmp"
-else
-    { printf '%s\n%s\n' "$marker" "$include"
-      awk -v include_line="$include" '$0 != include_line' "$SSH_CONFIG"; } > "$tmp"
+if [[ $marker_count == 0 ]]; then
+    tmp=$(mktemp "${SSH_CONFIG}.XXXXXX")
+    { printf '%s\n' "$marker"; cat -- "$SSH_CONFIG"; } > "$tmp"
+    chmod --reference="$SSH_CONFIG" "$tmp"
+    mv -- "$tmp" "$SSH_CONFIG"
 fi
-chmod --reference="$SSH_CONFIG" "$tmp"
-mv -- "$tmp" "$SSH_CONFIG"
-if [[ $include_count == 0 ]]; then track INCLUDE "$SSH_CONFIG" "$include"; fi
+host_start="# forgejoscript begin $ALIAS"
+host_end="# forgejoscript end $ALIAS"
+host_start_count=$(grep -Fxc -- "$host_start" "$SSH_CONFIG" || true)
+host_end_count=$(grep -Fxc -- "$host_end" "$SSH_CONFIG" || true)
+if [[ $host_start_count == 0 && $host_end_count == 0 ]]; then
+    tmp=$(mktemp "${SSH_CONFIG}.XXXXXX")
+    awk -v marker="$marker" -v start_marker="$host_start" -v end_marker="$host_end" \
+        -v alias="$ALIAS" -v hostname="$HOST" -v port="$PORT" -v user="$SSH_USER" -v key="$KEY" \
+        '$0 == marker {
+            print
+            print start_marker
+            print "Host " alias
+            print "    HostName " hostname
+            print "    Port " port
+            print "    User " user
+            print "    IdentityFile \"" key "\""
+            print "    IdentitiesOnly yes"
+            print "    StrictHostKeyChecking yes"
+            print "Host *"
+            print end_marker
+            next
+        }
+        { print }' "$SSH_CONFIG" > "$tmp"
+    chmod --reference="$SSH_CONFIG" "$tmp"
+    mv -- "$tmp" "$SSH_CONFIG"
+elif [[ $host_start_count != 1 || $host_end_count != 1 ]]; then
+    die "Incomplete or duplicate managed SSH host entry for $ALIAS in $SSH_CONFIG"
+fi
+host_record=$(printf 'SSH_HOST\t%s\t%s' "$SSH_CONFIG" "$ALIAS")
+if ! grep -Fqx -- "$host_record" "$MANIFEST"; then track SSH_HOST "$SSH_CONFIG" "$ALIAS"; fi
 
 make_dir "$DIR"
 cd -- "$DIR"
