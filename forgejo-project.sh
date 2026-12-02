@@ -150,6 +150,12 @@ if [[ $action != setup ]]; then
                 UPSTREAM)
                     echo "Preserve branch tracking: $value";;
                 GIT) echo "Preserve Git metadata and history: $path";;
+                LOCATION)
+                    if [[ ! -e $path ]]; then keep=false
+                    elif [[ -f $path && $(cat -- "$path") == "$value" ]]; then
+                        echo "Remove project path marker: $path"
+                        if ! $dry; then rm -- "$path" && keep=false; fi
+                    else echo "Preserve changed project path marker: $path"; fi;;
                 *) echo "Preserve unknown record: $type $path";;
             esac
         fi
@@ -197,7 +203,10 @@ touch -- "$MANIFEST"
 LOCATION=${MANIFEST%/*}/project-path
 if [[ -f $LOCATION ]]; then
     [[ $(cat -- "$LOCATION") == "$DIR" ]] || die 'This project is already tracked in another directory'
-else printf '%s\n' "$DIR" > "$LOCATION"; fi
+else
+    printf '%s\n' "$DIR" > "$LOCATION"
+    track LOCATION "$LOCATION" "$DIR"
+fi
 
 make_dir "$SSH_DIR"
 make_dir "$(dirname -- "$KEY")"
