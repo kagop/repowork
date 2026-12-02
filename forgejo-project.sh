@@ -254,14 +254,24 @@ Host *
 EOF
     track_file "$BLOCK"
 fi
-if ! grep -Fxq -- "$include" "$SSH_CONFIG"; then
-    # Include first, before wildcard defaults. Reset Host context in block.
-    tmp=$(mktemp "${SSH_CONFIG}.XXXXXX")
-    { printf '%s\n' "$include"; cat -- "$SSH_CONFIG"; } > "$tmp"
-    chmod --reference="$SSH_CONFIG" "$tmp"
-    mv -- "$tmp" "$SSH_CONFIG"
-    track INCLUDE "$SSH_CONFIG" "$include"
+# Keep managed hosts together below a stable marker near the top of config.
+marker='# forgejoscript hosts'
+include_count=$(grep -Fxc -- "$include" "$SSH_CONFIG" || true)
+[[ $include_count -le 1 ]] || die "Expected at most one project include in $SSH_CONFIG; found $include_count"
+marker_count=$(grep -Fxc -- "$marker" "$SSH_CONFIG" || true)
+[[ $marker_count -le 1 ]] || die "Expected at most one '$marker' marker in $SSH_CONFIG; found $marker_count"
+tmp=$(mktemp "${SSH_CONFIG}.XXXXXX")
+if [[ $marker_count == 1 ]]; then
+    awk -v marker="$marker" -v include="$include" \
+        '$0 == include { next } $0 == marker { print; print include; next } { print }' \
+        "$SSH_CONFIG" > "$tmp"
+else
+    { printf '%s\n%s\n' "$marker" "$include"
+      awk -v include="$include" '$0 != include' "$SSH_CONFIG"; } > "$tmp"
 fi
+chmod --reference="$SSH_CONFIG" "$tmp"
+mv -- "$tmp" "$SSH_CONFIG"
+if [[ $include_count == 0 ]]; then track INCLUDE "$SSH_CONFIG" "$include"; fi
 
 make_dir "$DIR"
 cd -- "$DIR"
