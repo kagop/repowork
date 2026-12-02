@@ -265,7 +265,10 @@ if [[ ! -e .git ]]; then
     track GIT "$DIR/.git"
 fi
 if git remote get-url origin >/dev/null 2>&1; then
-    [[ $(git remote get-url origin) == "$REMOTE" ]] || die 'Existing origin differs; left unchanged'
+    current_remote=$(git remote get-url origin)
+    if [[ $current_remote != "$REMOTE" ]]; then
+        die "Existing origin differs; left unchanged.\n  Existing origin: $current_remote\n  Expected origin: $REMOTE\nSet FORGEJO_REMOTE in $CONFIG to the intended URL, or review and update origin manually."
+    fi
 else
     git remote add origin "$REMOTE"
     track REMOTE "$DIR" "$REMOTE"
