@@ -348,22 +348,38 @@ else
     printf '\nRemote branch %s does not exist yet; first git push will set upstream.\n' "$BRANCH"
 fi
 
+legacy_script=$DIR/forgejo-project.sh
+legacy_hash=$(awk -F '\t' -v p="$legacy_script" '$1 == "FILE" && $2 == p {print $3; exit}' "$MANIFEST")
+if [[ -n $legacy_hash && -f $legacy_script && ! -L $legacy_script &&
+      $(hash_file "$legacy_script") == "$legacy_hash" ]] &&
+   ! git ls-files --error-unmatch -- forgejo-project.sh >/dev/null 2>&1; then
+    rm -- "$legacy_script"
+    tmp_manifest=$(mktemp "${MANIFEST}.XXXXXX")
+    awk -F '\t' -v p="$legacy_script" '$1 != "FILE" || $2 != p' "$MANIFEST" > "$tmp_manifest"
+    mv -- "$tmp_manifest" "$MANIFEST"
+    echo "Remove obsolete imported file: $legacy_script"
+fi
+
 if [[ -n $REPOWORK ]]; then
     tmp=$(mktemp -d)
     trap 'rm -rf -- "$tmp"' EXIT
     git clone --depth 1 --branch "$REPOWORK_BRANCH" -- "$REPOWORK" "$tmp/template"
-    # Copy regular files and directories only; never overwrite existing files.
-    while IFS= read -r -d '' src; do
-        relative=${src#"$tmp/template/"}; dest=$DIR/$relative
-        if ! safe_field "$dest" || ! plain_path "$dest"; then echo "Skip unsafe path: $relative"; continue; fi
-        if [[ -e $dest || -L $dest ]]; then continue; fi
-        if [[ -d $src && ! -L $src ]]; then make_dir "$dest"
-        elif [[ -f $src && ! -L $src && -d $(dirname -- "$dest") ]]; then
+    src=$tmp/template/watch-git.sh
+    dest=$DIR/watch-git.sh
+    if [[ -f $src && ! -L $src ]] && safe_field "$dest" && plain_path "$dest"; then
+        if [[ ! -e $dest && ! -L $dest ]]; then
             cp -p -- "$src" "$dest"
-            [[ $relative != watch-git.sh ]] || chmod u+x -- "$dest"
+            chmod u+x -- "$dest"
             track_file "$dest"
+            git add -- watch-git.sh
+        elif [[ -f $dest && ! -L $dest ]]; then
+            expected=$(awk -F '\t' -v p="$dest" '$1 == "FILE" && $2 == p {print $3; exit}' "$MANIFEST")
+            if [[ -n $expected && $(hash_file "$dest") == "$expected" ]] &&
+               ! git ls-files --error-unmatch -- watch-git.sh >/dev/null 2>&1; then
+                git add -- watch-git.sh
+            fi
         fi
-    done < <(find "$tmp/template" -mindepth 1 -name .git -prune -o -mindepth 1 -print0)
+    fi
 fi
 printf '\nProject: %s\nSSH alias: %s\nWorkstation: %s\n' "$DIR" "$ALIAS" "$ENV_NAME"
 git remote -v
