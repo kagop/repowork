@@ -176,7 +176,9 @@ valid_name "$ALIAS" || die 'Invalid SSH alias'
 KEY=${FORGEJO_KEY_FILE:-$SSH_DIR/id_ed25519_${ORG}_${PROJECT}}
 REMOTE=${FORGEJO_REMOTE:-ssh://$ALIAS/$REMOTE_ORG/$PROJECT.git}
 DIR=$PWD
-if [[ $PWD == "$HOME" || $PWD == "$PROJECTS" ]]; then DIR=$PROJECTS/$ORG/$PROJECT; fi
+if [[ $PWD == "$HOME" || $PWD == "$PROJECTS" || $PWD == "$PROJECTS/"* ]]; then
+    DIR=$PROJECTS/$ORG/$PROJECT
+fi
 if [[ $PROJECT_DIR_ARG == */* ]]; then
     DIR=$(realpath -m -- "$PROJECT_DIR_ARG")
 fi
