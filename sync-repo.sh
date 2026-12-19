@@ -5,9 +5,9 @@ usage() {
     cat <<EOF
 Usage: ${0##*/} [DIRECTORY] [--once] [--remote HOST] [--source PATH] [--destination PATH] [--interval SECONDS]
 
-Mirror a remote project folder into a local repository with rsync.
-By default, use the Git repository in the current directory; outside a
-repository, use the repository containing this script. DIRECTORY overrides it.
+Mirror a remote project folder into a local directory with rsync.
+By default, use the current Git repository's root, or the current directory
+when outside a repository. DIRECTORY overrides it.
 The loop does not delete local files when the remote source removes them.
 Defaults can also be set with SYNC_REMOTE, SYNC_SOURCE, SYNC_DESTINATION,
 and SYNC_INTERVAL environment variables.
@@ -91,10 +91,8 @@ for command_name in rsync ssh; do
     }
 done
 
-script_dir=$(cd -- "$(dirname -- "$0")" && pwd)
 if [[ -z $destination ]]; then
-    destination=$(git -C "$invocation_dir" rev-parse --show-toplevel 2>/dev/null ||
-        git -C "$script_dir" rev-parse --show-toplevel 2>/dev/null || printf '%s' "$script_dir")
+    destination=$(git -C "$invocation_dir" rev-parse --show-toplevel 2>/dev/null || printf '%s' "$invocation_dir")
 elif [[ $destination != /* ]]; then
     destination="$invocation_dir/$destination"
 fi
@@ -134,11 +132,11 @@ rsync_args=(
     --exclude='*.pem'
     --exclude='*.key'
     --exclude='id_*'
-    --exclude='instance/config.py'
-    --exclude='/app_data/'
-    --exclude='/app/logs/'
-    --exclude='/backups/'
-    --exclude='/backup/'
+    --exclude='**/instance/config.py'
+    --exclude='app_data/'
+    --exclude='**/app/logs/'
+    --exclude='backups/'
+    --exclude='backup/'
 )
 
 sync_once() {
