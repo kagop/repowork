@@ -251,22 +251,13 @@ host_start_count=$(grep -Fxc -- "$host_start" "$SSH_CONFIG" || true)
 host_end_count=$(grep -Fxc -- "$host_end" "$SSH_CONFIG" || true)
 if [[ $host_start_count == 0 && $host_end_count == 0 ]]; then
     tmp=$(mktemp "${SSH_CONFIG}.XXXXXX")
-    awk -v marker="$marker" -v start_marker="$host_start" -v end_marker="$host_end" \
-        -v host_alias="$ALIAS" -v hostname="$HOST" -v port="$PORT" -v user="$SSH_USER" -v key="$KEY" \
-        '$0 == marker {
-            print
-            print start_marker
-            print "Host " host_alias
-            print "    HostName " hostname
-            print "    User " user
-            print "    Port " port
-            print "    IdentityFile \"" key "\""
-            print "    IdentitiesOnly yes"
-            print "Host *"
-            print end_marker
-            next
-        }
-        { print }' "$SSH_CONFIG" > "$tmp"
+    section_line=$(awk 'tolower($1) == "host" || tolower($1) == "match" { print NR; exit }' "$SSH_CONFIG")
+    host_block=$(printf '%s\nHost %s\n    HostName %s\n    User %s\n    Port %s\n    IdentityFile "%s"\n    IdentitiesOnly yes\n%s' \
+        "$host_start" "$ALIAS" "$HOST" "$SSH_USER" "$PORT" "$KEY" "$host_end")
+    awk -v section_line="${section_line:-0}" -v host_block="$host_block" \
+        'NR == section_line && section_line > 0 { print host_block; inserted=1 }
+         { print }
+         END { if (!inserted) print host_block }' "$SSH_CONFIG" > "$tmp"
     chmod --reference="$SSH_CONFIG" "$tmp"
     mv -- "$tmp" "$SSH_CONFIG"
 elif [[ $host_start_count != 1 || $host_end_count != 1 ]]; then
