@@ -170,6 +170,7 @@ rsync_args=(
     -aP -e ssh --protect-args
     "${archive_filters[@]}"
     --exclude='.git/'
+    --exclude='repowork/'
     --exclude='.ssh/'
     --include='.env.example'
     --exclude='.env'
