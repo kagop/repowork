@@ -92,7 +92,20 @@ for command_name in rsync ssh; do
 done
 
 if [[ -z $destination ]]; then
-    destination=$(git -C "$invocation_dir" rev-parse --show-toplevel 2>/dev/null || printf '%s' "$invocation_dir")
+    script_dir=$(cd -- "$(dirname -- "$0")" && pwd)
+    invocation_repo=$(git -C "$invocation_dir" rev-parse --show-toplevel 2>/dev/null || true)
+    parent_repo=''
+    if [[ $(basename -- "$script_dir") == repowork ]]; then
+        parent_repo=$(git -C "$script_dir/.." rev-parse --show-toplevel 2>/dev/null || true)
+        [[ $parent_repo != "$script_dir" ]] || parent_repo=''
+    fi
+    if [[ -n $parent_repo ]]; then
+        destination=$parent_repo
+    elif [[ -n $invocation_repo ]]; then
+        destination=$invocation_repo
+    else
+        destination=$invocation_dir
+    fi
 elif [[ $destination != /* ]]; then
     destination="$invocation_dir/$destination"
 fi
