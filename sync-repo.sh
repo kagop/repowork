@@ -3,20 +3,24 @@ set -euo pipefail
 
 usage() {
     cat <<EOF
-Usage: ${0##*/} [--once] [--remote HOST] [--source PATH] [--destination PATH] [--interval SECONDS]
+Usage: ${0##*/} [DIRECTORY] [--once] [--remote HOST] [--source PATH] [--destination PATH] [--interval SECONDS]
 
 Mirror a remote project folder into a local repository with rsync.
+By default, use the Git repository in the current directory; outside a
+repository, use the repository containing this script. DIRECTORY overrides it.
 The loop does not delete local files when the remote source removes them.
 Defaults can also be set with SYNC_REMOTE, SYNC_SOURCE, SYNC_DESTINATION,
 and SYNC_INTERVAL environment variables.
 EOF
 }
 
+invocation_dir=$PWD
 remote=${SYNC_REMOTE:-manudeployer}
 source_path=${SYNC_SOURCE:-}
 destination=${SYNC_DESTINATION:-}
 interval=${SYNC_INTERVAL:-2}
 once=false
+positional_args=()
 
 while (($#)); do
     case $1 in
@@ -48,13 +52,29 @@ while (($#)); do
             usage
             exit 0
             ;;
-        *)
+        -*)
             printf 'Unknown option: %s\n' "$1" >&2
             usage >&2
             exit 2
             ;;
+        *)
+            positional_args+=("$1")
+            shift
+            ;;
     esac
 done
+
+if ((${#positional_args[@]} > 1)); then
+    usage >&2
+    exit 2
+fi
+if ((${#positional_args[@]} == 1)); then
+    if [[ -n $destination ]]; then
+        printf 'Use either DIRECTORY or --destination, not both.\n' >&2
+        exit 2
+    fi
+    destination=${positional_args[0]}
+fi
 
 [[ $interval =~ ^[1-9][0-9]*$ ]] || {
     printf 'Interval must be a positive whole number of seconds.\n' >&2
@@ -73,7 +93,10 @@ done
 
 script_dir=$(cd -- "$(dirname -- "$0")" && pwd)
 if [[ -z $destination ]]; then
-    destination=$(git -C "$script_dir" rev-parse --show-toplevel 2>/dev/null || printf '%s' "$script_dir")
+    destination=$(git -C "$invocation_dir" rev-parse --show-toplevel 2>/dev/null ||
+        git -C "$script_dir" rev-parse --show-toplevel 2>/dev/null || printf '%s' "$script_dir")
+elif [[ $destination != /* ]]; then
+    destination="$invocation_dir/$destination"
 fi
 destination=$(cd -- "$destination" 2>/dev/null && pwd) || {
     printf 'Destination directory does not exist: %s\n' "$destination" >&2
