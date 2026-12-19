@@ -1,0 +1,137 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+usage() {
+    cat <<EOF
+Usage: ${0##*/} [--once] [--remote HOST] [--source PATH] [--destination PATH] [--interval SECONDS]
+
+Mirror a remote project folder into a local repository with rsync.
+The loop does not delete local files when the remote source removes them.
+Defaults can also be set with SYNC_REMOTE, SYNC_SOURCE, SYNC_DESTINATION,
+and SYNC_INTERVAL environment variables.
+EOF
+}
+
+remote=${SYNC_REMOTE:-manudeployer}
+source_path=${SYNC_SOURCE:-}
+destination=${SYNC_DESTINATION:-}
+interval=${SYNC_INTERVAL:-2}
+once=false
+
+while (($#)); do
+    case $1 in
+        --remote)
+            (($# >= 2)) || { usage >&2; exit 2; }
+            remote=$2
+            shift 2
+            ;;
+        --source)
+            (($# >= 2)) || { usage >&2; exit 2; }
+            source_path=$2
+            shift 2
+            ;;
+        --destination)
+            (($# >= 2)) || { usage >&2; exit 2; }
+            destination=$2
+            shift 2
+            ;;
+        --interval)
+            (($# >= 2)) || { usage >&2; exit 2; }
+            interval=$2
+            shift 2
+            ;;
+        --once)
+            once=true
+            shift
+            ;;
+        --help|-h)
+            usage
+            exit 0
+            ;;
+        *)
+            printf 'Unknown option: %s\n' "$1" >&2
+            usage >&2
+            exit 2
+            ;;
+    esac
+done
+
+[[ $interval =~ ^[1-9][0-9]*$ ]] || {
+    printf 'Interval must be a positive whole number of seconds.\n' >&2
+    exit 2
+}
+[[ $remote =~ ^[a-zA-Z0-9._@-]+$ ]] || {
+    printf 'Invalid SSH host or alias: %s\n' "$remote" >&2
+    exit 2
+}
+for command_name in rsync ssh; do
+    command -v "$command_name" >/dev/null 2>&1 || {
+        printf 'Required command is missing: %s\n' "$command_name" >&2
+        exit 127
+    }
+done
+
+script_dir=$(cd -- "$(dirname -- "$0")" && pwd)
+if [[ -z $destination ]]; then
+    destination=$(git -C "$script_dir" rev-parse --show-toplevel 2>/dev/null || printf '%s' "$script_dir")
+fi
+destination=$(cd -- "$destination" 2>/dev/null && pwd) || {
+    printf 'Destination directory does not exist: %s\n' "$destination" >&2
+    exit 2
+}
+
+if [[ -z $source_path ]]; then
+    repo_name=$(basename -- "$destination")
+    source_path="/srv/codex-workspace/projects/$repo_name"
+fi
+[[ $source_path == /* && $source_path != *$'\n'* && $source_path != *$'\r'* ]] || {
+    printf 'Source path must be absolute and contain no line breaks.\n' >&2
+    exit 2
+}
+
+archive_filters=(
+    --exclude='*.[zZ][iI][pP]' --exclude='*.[tT][aA][rR]' --exclude='*.[tT][gG][zZ]'
+    --exclude='*.[tT][bB][zZ]' --exclude='*.[tT][bB][zZ]2' --exclude='*.[tT][xX][zZ]'
+    --exclude='*.[tT][zZ][sS][tT]' --exclude='*.[gG][zZ]' --exclude='*.[bB][zZ]2'
+    --exclude='*.[xX][zZ]' --exclude='*.[zZ][sS][tT]' --exclude='*.[lL][zZ]'
+    --exclude='*.[lL][zZ][mM][aA]' --exclude='*.[lL][zZ][oO]' --exclude='*.[lL][zZ]4'
+    --exclude='*.[rR][aA][rR]' --exclude='*.[cC][pP][iI][oO]' --exclude='*.[aA][rR]'
+    --exclude='*.[cC][aA][bB]' --exclude='*.[aA][cC][eE]' --exclude='*.[iI][sS][oO]'
+    --exclude='*.[jJ][aA][rR]' --exclude='*.[wW][aA][rR]' --exclude='*.[eE][aA][rR]'
+    --exclude='*.[zZ]' --exclude='*.7[zZ]'
+)
+rsync_args=(
+    -aP -e ssh --protect-args
+    "${archive_filters[@]}"
+    --exclude='.git/'
+    --exclude='.ssh/'
+    --include='.env.example'
+    --exclude='.env'
+    --exclude='.env.*'
+    --exclude='*.pem'
+    --exclude='*.key'
+    --exclude='id_*'
+    --exclude='instance/config.py'
+    --exclude='/app_data/'
+    --exclude='/app/logs/'
+    --exclude='/backups/'
+    --exclude='/backup/'
+)
+
+sync_once() {
+    rsync "${rsync_args[@]}" -- "$remote:$source_path/" "$destination/"
+}
+
+if $once; then
+    sync_once
+    exit
+fi
+
+printf 'Syncing %s:%s/ to %s every %s seconds. Press Ctrl-C to stop.\n' \
+    "$remote" "$source_path" "$destination" "$interval"
+while true; do
+    if ! sync_once; then
+        printf '[%s] Sync failed; will retry.\n' "$(date '+%Y-%m-%d %H:%M:%S %Z')" >&2
+    fi
+    sleep "$interval"
+done
