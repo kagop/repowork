@@ -94,15 +94,18 @@ done
 if [[ -z $destination ]]; then
     script_dir=$(cd -- "$(dirname -- "$0")" && pwd)
     invocation_repo=$(git -C "$invocation_dir" rev-parse --show-toplevel 2>/dev/null || true)
-    parent_repo=''
+    script_parent=''
     if [[ $(basename -- "$script_dir") == repowork ]]; then
-        parent_repo=$(git -C "$script_dir/.." rev-parse --show-toplevel 2>/dev/null || true)
-        [[ $parent_repo != "$script_dir" ]] || parent_repo=''
+        script_parent=$(cd -- "$script_dir/.." && pwd)
     fi
-    if [[ -n $parent_repo ]]; then
-        destination=$parent_repo
-    elif [[ -n $invocation_repo ]]; then
-        destination=$invocation_repo
+    if [[ -n $invocation_repo ]]; then
+        if [[ $invocation_repo == "$script_dir" && -n $script_parent ]]; then
+            destination=$(git -C "$script_parent" rev-parse --show-toplevel 2>/dev/null || printf '%s' "$script_parent")
+        else
+            destination=$invocation_repo
+        fi
+    elif [[ $invocation_dir == "$script_dir" && -n $script_parent ]]; then
+        destination=$script_parent
     else
         destination=$invocation_dir
     fi
@@ -157,6 +160,7 @@ sync_once() {
 }
 
 if $once; then
+    printf 'Syncing once from %s:%s/ to %s.\n' "$remote" "$source_path" "$destination"
     sync_once
     exit
 fi
