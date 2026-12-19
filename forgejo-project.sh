@@ -107,6 +107,42 @@ remove_host_section() {
     mv -- "$tmp" "$file"
 }
 
+move_managed_hosts_to_end() {
+    local file=$1 marker=$2 base blocks merged
+    base=$(mktemp "${file}.XXXXXX")
+    blocks=$(mktemp "${file}.XXXXXX")
+    if ! awk -v blocks="$blocks" -v marker="$marker" '
+        $0 == marker { next }
+        $0 ~ /^# forgejoscript begin / {
+            if (inside) { failed=1; exit 2 }
+            inside=1
+            print >> blocks
+            next
+        }
+        $0 ~ /^# forgejoscript end / {
+            if (!inside) { failed=1; exit 2 }
+            print >> blocks
+            print "" >> blocks
+            inside=0
+            next
+        }
+        inside {
+            if ($0 !~ /^[[:space:]]*Host[[:space:]]+\*[[:space:]]*$/) print >> blocks
+            next
+        }
+        { print }
+        END { if (inside || failed) exit 2 }
+    ' "$file" > "$base"; then
+        rm -f -- "$base" "$blocks"
+        return 1
+    fi
+    merged=$(mktemp "${file}.XXXXXX")
+    { cat -- "$base"; printf '\n%s\n' "$marker"; cat -- "$blocks"; } > "$merged"
+    chmod --reference="$file" "$merged"
+    mv -- "$merged" "$file"
+    rm -f -- "$base" "$blocks"
+}
+
 if [[ $action != setup ]]; then
     [[ -f $MANIFEST ]] || { echo 'No tracked installation.'; exit 0; }
     if [[ $action == status ]]; then
@@ -235,29 +271,20 @@ fi
 make_dir "$(dirname -- "$SSH_CONFIG")"
 # Keep the main SSH config, even if it did not previously exist.
 if [[ ! -e $SSH_CONFIG ]]; then touch -- "$SSH_CONFIG"; fi
-# Keep managed hosts together below a stable marker near the top of config.
+# Keep every managed Forgejo host entry at the end of the SSH config.
 marker='# forgejoscript hosts'
 marker_count=$(grep -Fxc -- "$marker" "$SSH_CONFIG" || true)
 [[ $marker_count -le 1 ]] || die "Expected at most one '$marker' marker in $SSH_CONFIG; found $marker_count"
-if [[ $marker_count == 0 ]]; then
-    tmp=$(mktemp "${SSH_CONFIG}.XXXXXX")
-    { printf '%s\n' "$marker"; cat -- "$SSH_CONFIG"; } > "$tmp"
-    chmod --reference="$SSH_CONFIG" "$tmp"
-    mv -- "$tmp" "$SSH_CONFIG"
-fi
+move_managed_hosts_to_end "$SSH_CONFIG" "$marker" || die "Could not safely move Forgejo host entries to the end of $SSH_CONFIG"
 host_start="# forgejoscript begin $ALIAS"
 host_end="# forgejoscript end $ALIAS"
 host_start_count=$(grep -Fxc -- "$host_start" "$SSH_CONFIG" || true)
 host_end_count=$(grep -Fxc -- "$host_end" "$SSH_CONFIG" || true)
 if [[ $host_start_count == 0 && $host_end_count == 0 ]]; then
     tmp=$(mktemp "${SSH_CONFIG}.XXXXXX")
-    section_line=$(awk 'tolower($1) == "host" || tolower($1) == "match" { print NR; exit }' "$SSH_CONFIG")
     host_block=$(printf '%s\nHost %s\n    HostName %s\n    User %s\n    Port %s\n    IdentityFile "%s"\n    IdentitiesOnly yes\n%s' \
         "$host_start" "$ALIAS" "$HOST" "$SSH_USER" "$PORT" "$KEY" "$host_end")
-    awk -v section_line="${section_line:-0}" -v host_block="$host_block" \
-        'NR == section_line && section_line > 0 { print host_block; inserted=1 }
-         { print }
-         END { if (!inserted) print host_block }' "$SSH_CONFIG" > "$tmp"
+    { cat -- "$SSH_CONFIG"; printf '\n%s\n' "$host_block"; } > "$tmp"
     chmod --reference="$SSH_CONFIG" "$tmp"
     mv -- "$tmp" "$SSH_CONFIG"
 elif [[ $host_start_count != 1 || $host_end_count != 1 ]]; then
