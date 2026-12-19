@@ -3,14 +3,14 @@ set -euo pipefail
 
 usage() {
     cat <<EOF
-Usage: ${0##*/} [DIRECTORY] [--once] [--remote HOST] [--source PATH] [--destination PATH] [--interval SECONDS]
+Usage: ${0##*/} [DIRECTORY] [--once] [--remote HOST] [--source PATH] [--destination PATH] [--source-root PATH] [--local-root PATH] [--interval SECONDS]
 
 Mirror a remote project folder into a local directory with rsync.
 By default, use the current Git repository's root, or the current directory
 when outside a repository. DIRECTORY overrides it.
 The loop does not delete local files when the remote source removes them.
 Defaults can also be set with SYNC_REMOTE, SYNC_SOURCE, SYNC_DESTINATION,
-and SYNC_INTERVAL environment variables.
+SYNC_SOURCE_ROOT, SYNC_LOCAL_ROOT, and SYNC_INTERVAL environment variables.
 EOF
 }
 
@@ -18,6 +18,8 @@ invocation_dir=$PWD
 remote=${SYNC_REMOTE:-manudeployer}
 source_path=${SYNC_SOURCE:-}
 destination=${SYNC_DESTINATION:-}
+source_root=${SYNC_SOURCE_ROOT:-/srv/codex-workspace/projects}
+local_root=${SYNC_LOCAL_ROOT:-}
 interval=${SYNC_INTERVAL:-2}
 once=false
 positional_args=()
@@ -37,6 +39,16 @@ while (($#)); do
         --destination)
             (($# >= 2)) || { usage >&2; exit 2; }
             destination=$2
+            shift 2
+            ;;
+        --source-root)
+            (($# >= 2)) || { usage >&2; exit 2; }
+            source_root=$2
+            shift 2
+            ;;
+        --local-root)
+            (($# >= 2)) || { usage >&2; exit 2; }
+            local_root=$2
             shift 2
             ;;
         --interval)
@@ -118,8 +130,25 @@ destination=$(cd -- "$destination" 2>/dev/null && pwd) || {
 }
 
 if [[ -z $source_path ]]; then
-    repo_name=$(basename -- "$destination")
-    source_path="/srv/codex-workspace/projects/$repo_name"
+    if [[ -z $local_root ]]; then
+        for root_candidate in "$HOME/projects" "$HOME/sources"; do
+            if [[ $destination == "$root_candidate" || $destination == "$root_candidate/"* ]]; then
+                local_root=$root_candidate
+                break
+            fi
+        done
+    fi
+    if [[ -n $local_root && ( $destination == "$local_root" || $destination == "$local_root/"* ) ]]; then
+        relative_path=${destination#"$local_root"}
+        relative_path=${relative_path#/}
+    else
+        relative_path=$(basename -- "$destination")
+    fi
+    if [[ -n $relative_path ]]; then
+        source_path="${source_root%/}/$relative_path"
+    else
+        source_path=${source_root%/}
+    fi
 fi
 [[ $source_path == /* && $source_path != *$'\n'* && $source_path != *$'\r'* ]] || {
     printf 'Source path must be absolute and contain no line breaks.\n' >&2
